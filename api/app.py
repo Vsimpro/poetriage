@@ -7,6 +7,7 @@ import secrets
 
 from datetime import timedelta
 
+from dotenv import load_dotenv
 from flask import Flask, jsonify
 from flask_cors import CORS
 
@@ -22,11 +23,11 @@ from api.endpoints.files import FILES_BP
 from api.endpoints.main import MAIN_BP
 from api.endpoints.models import MODELS_BP
 
-from src.pi_settings import initialize_settings_from_env
-from src.model_settings import seed_allowed_models
+from src.model_settings import initialize_inference_tables
 
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
 DATA_DIR     = os.path.join(PROJECT_ROOT, "data")
 
 DEFAULT_DATABASE_PATH = os.path.join(DATA_DIR, "database.db")
@@ -41,8 +42,6 @@ DATABASE_TABLES = {
     "Users"        : sqlite_queries.Users.create_users_table,
     "Files"        : sqlite_queries.Files.create_files_table,
     "AnalysisJobs" : sqlite_queries.AnalysisJobs.create_analysis_jobs_table,
-    "AppSettings"  : sqlite_queries.AppSettings.create_app_settings_table,
-    "AllowedModels" : sqlite_queries.AllowedModels.create_allowed_models_table,
 }
 
 DATABASE_COLUMNS = {
@@ -83,8 +82,7 @@ def _make_shared_path( path : str, mode : int ) -> None:
 
 
 def _ensure_shared_dir( path : str ) -> None:
-    os.makedirs( path, exist_ok = True )
-    _make_shared_path( path, 0o777 )
+    os.makedirs( path, mode = 0o700, exist_ok = True )
 
 
 def _load_or_create_secret_key() -> str:
@@ -98,7 +96,7 @@ def _load_or_create_secret_key() -> str:
         with open(SECRET_KEY_FILE, "rb") as file:
             value = file.read().decode("utf-8")
 
-        _make_shared_path( SECRET_KEY_FILE, 0o666 )
+        _make_shared_path( SECRET_KEY_FILE, 0o600 )
         return value
 
     key = secrets.token_urlsafe(32)
@@ -108,7 +106,7 @@ def _load_or_create_secret_key() -> str:
     with open(SECRET_KEY_FILE, "wb") as file:
         file.write(key.encode("utf-8"))
 
-    _make_shared_path( SECRET_KEY_FILE, 0o666 )
+    _make_shared_path( SECRET_KEY_FILE, 0o600 )
 
     return key
 
@@ -123,8 +121,7 @@ def _initialize_database(database_path : str) -> None:
             sqlite.ensure_column(table_name, column_name, column_definition)
 
     sqlite.execute_statement(sqlite_queries.Files.backfill_component_token_counts)
-    initialize_settings_from_env()
-    seed_allowed_models()
+    initialize_inference_tables()
 
 
 def _recover_stuck_analyses() -> None:

@@ -74,7 +74,7 @@ export function AppShell({ currentUser, setCurrentUser, children }) {
         <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-4 sm:px-6 lg:px-8">
           <Link to="/" className="flex min-h-11 items-center rounded-md pr-2 font-mono text-xs font-semibold tracking-[0.04em] text-slate-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">
             <span className="mr-2 h-2.5 w-2.5 rounded-sm bg-blue-600" aria-hidden="true" />
-            Poetriage v0.1
+            Poetriage v0.2
           </Link>
 
           <div className="ml-auto flex min-w-0 items-center gap-2">

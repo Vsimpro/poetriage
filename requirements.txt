@@ -5,3 +5,4 @@ docker
 gunicorn
 mcp
 openai
+python-dotenv

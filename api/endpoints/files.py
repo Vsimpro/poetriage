@@ -14,7 +14,7 @@ from api.endpoints import (
     login_required,
     row_to_file_dict,
 )
-from src.model_settings import resolve_queue_model
+from src.model_settings import queue_analysis, resolve_inference
 
 
 ENDPOINT = "/api"
@@ -90,7 +90,7 @@ def upload():
     user_id = g.current_user[ "id" ]
 
     try:
-        model_id = resolve_queue_model( model_id )
+        endpoint, model = resolve_inference( model_id )
 
     except ValueError as e:
         return jsonify( { "status" : "error", "error" : str( e ) } ), 400
@@ -154,17 +154,12 @@ def upload():
     file_row = rows[ 0 ]
 
     try:
-        job = sqlite_queries.create_analysis_job_insert_tuple( file_id, model = model_id )
-        if sqlite.insert_data( sqlite_queries.AnalysisJobs.insert_analysis_job, job ):
-            sqlite.update_data(
-                sqlite_queries.Files.update_file_status_by_id,
-                ( "queued", file_id ),
-            )
-            rows = sqlite.query_database(
-                sqlite_queries.Files.get_owned_file_by_sha256,
-                ( user_id, sha256sum ),
-            )
-            file_row = rows[ 0 ]
+        queue_analysis( endpoint[ "id" ], file_id, model[ "model_id" ] )
+        sqlite.update_data( sqlite_queries.Files.update_file_status_by_id, ( "queued", file_id ) )
+        rows = sqlite.query_database( sqlite_queries.Files.get_owned_file_by_sha256, ( user_id, sha256sum ) )
+        file_row = rows[ 0 ]
+    except ValueError as error:
+        return jsonify({ "status" : "error", "error" : str( error ) }), 409
     except Exception as e:
         # Upload succeeded; leave the sample pending if queueing could not run.
         print( f"[FILES][!] Auto-queue analysis failed for {sha256sum}. Error: ", e )

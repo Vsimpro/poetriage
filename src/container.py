@@ -1,12 +1,15 @@
-import docker
-import io, tarfile
+import io, os, tarfile
 from pathlib import Path
 
+import docker
 
-def reset_container(
-    container_name : str = "remnux-pi",
-    image          : str = "remnux/remnux-distro@sha256:5198184099fb433631998f6a42799a823d9af60cebfcb84895f5c151f91956bc",
-):
+
+REMNUX_CONTAINER = os.getenv( "PI_REMNUX_CONTAINER", "remnux-pi" )
+REMNUX_TIMEOUT   = int( os.getenv( "PI_REMNUX_TIMEOUT", "600" ) )
+REMNUX_IMAGE     = "remnux/remnux-distro@sha256:5198184099fb433631998f6a42799a823d9af60cebfcb84895f5c151f91956bc"
+
+
+def reset_container( container_name : str = REMNUX_CONTAINER, image : str = REMNUX_IMAGE ):
     client = docker.from_env()
     
     try:
@@ -29,11 +32,7 @@ def reset_container(
     )
 
 
-def copy_to_container(
-    source         : str | Path,
-    container_name : str = "remnux-pi",
-    dest_dir       : str = "/home/remnux/files/samples",
-) -> str:
+def copy_to_container( source : str | Path, container_name : str = REMNUX_CONTAINER, dest_dir : str = "/home/remnux/files/samples" ) -> str:
     
     source     = Path( source ).resolve()
     client     = docker.from_env()

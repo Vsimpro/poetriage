@@ -1,9 +1,18 @@
 import os, sqlite3, threading
+from contextlib import contextmanager
 
 
 # Global Variables
 CONNECTION = None
 DB_LOCK = threading.RLock()
+
+
+@contextmanager
+def transaction():
+    """Keep related reads and writes together across API and worker processes."""
+    with DB_LOCK, get_connection() as connection:
+        connection.execute( "BEGIN IMMEDIATE" )
+        yield connection
 
 
 #SLOP
@@ -176,22 +185,12 @@ def insert_data( query : str, data ) -> bool:
     global CONNECTION
 
     try:
-        with DB_LOCK:
-            cursor = get_connection().cursor()
-
-            # List of tuples
-            if type(data) == list:
-                cursor.executemany( query, data )
-                get_connection().commit()
-
-            # Single tuple
-            if type(data) == tuple:
-                cursor.execute( query, data )
-                get_connection().commit()
+        with DB_LOCK, get_connection() as connection:
+            execute = connection.executemany if isinstance( data, list ) else connection.execute
+            execute( query, data )
 
     except Exception as e:
-        get_connection().rollback()
-        print( f"[DATABASE] [!] Ran into an issue while running execute({ query }), with data {data}, details: ", e )
+        print( "[DATABASE] [!] Insert failed:", e )
         return False
 
     return True
@@ -211,17 +210,12 @@ def update_data( query : str, data ) -> bool:
     global CONNECTION
 
     try:
-        with DB_LOCK:
-            cursor = get_connection().cursor()
-            if type(data) == tuple:
-                cursor.execute( query, data )
-
-            get_connection().commit()
+        with DB_LOCK, get_connection() as connection:
+            cursor = connection.execute( query, data )
             print( f"[DATABASE] [?] Rows updated: { cursor.rowcount }" )
 
     except Exception as e:
-        get_connection().rollback()
-        print( f"[DATABASE] [!] Ran into an issue while running execute({ query }), with data {data}, details: ", e )
+        print( "[DATABASE] [!] Update failed:", e )
         return False
 
     return True
@@ -239,24 +233,17 @@ def initialize_db( db_name : str = "database.db" ) -> bool:
     """
     global CONNECTION
 
-    db_exists = None
-
     try:
         print( "[>] Connecting to database.")
 
         db_dir = os.path.dirname( db_name )
         if db_dir:
-            os.makedirs( db_dir, exist_ok = True )
-            _make_shared_path( db_dir, 0o777 )
-
-        db_exists = os.path.exists( db_name )
-        if not db_exists:
-            print("[>] Database file not found, creating new one.")
-            with open( db_name, "w+" ) as file:
-                file.write( "" )
+            os.makedirs( db_dir, mode = 0o700, exist_ok = True )
 
         CONNECTION = sqlite3.connect( db_name, check_same_thread = False, timeout = 30 )
-        _make_shared_path( db_name, 0o666 )
+        if db_name != ":memory:":
+            _make_shared_path( db_name, 0o600 )
+        CONNECTION.execute( "PRAGMA foreign_keys = ON" )
         print( "[>] Connection made " )
 
         print( "[>] Desired tables made." )

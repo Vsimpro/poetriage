@@ -27,7 +27,7 @@ export function AnalysisMetricsRows({ file, showCost = true }) {
       <MetaRow label="Analysis Duration" value={formatDuration(file.analysis_duration_seconds)} compact polished />
       <MetaRow label="Cumulative Tokens" value={formatTokenCount(file.token_count || file.analysis_token_count)} compact polished />
       <MetaRow label="Final Conversation Tokens" value={formatFinalConversationTokens(file.final_conversation_token_count)} compact polished />
-      {showCost ? <MetaRow label="Approximate OpenRouter Cost" value={`$${Number(file.estimated_cost || 0).toFixed(4)}`} compact polished /> : null}
+      {showCost ? <MetaRow label="Estimated Inference Cost" value={`$${Number(file.estimated_cost || 0).toFixed(4)}`} compact polished /> : null}
       <MetaRow label="Context Rot" value={integrityBadge} compact polished />
     </>
   )

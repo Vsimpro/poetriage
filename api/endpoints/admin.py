@@ -17,12 +17,14 @@ from api.endpoints import (
     row_to_user_dict,
 )
 
-from src.pi_settings import load_pi_settings, sync_pi_config, upsert_setting
 from src.model_settings import (
     MODEL_TAGS,
     add_allowed_model,
     default_model,
+    get_active_endpoint,
+    list_endpoints,
     list_models,
+    save_endpoint,
     update_allowed_model,
 )
 
@@ -39,39 +41,104 @@ def _models_url( base_url : str ) -> str:
     return base_url.rstrip( "/" ) + "/models"
 
 
-def _discover_openrouter_models() -> list[dict]:
-    settings = load_pi_settings()
-    api_key  = settings.get( "pi.openrouter.api_key" )
+def _per_million( price ) -> float:
+    """
+    Convert an OpenRouter per-token price string to USD per million tokens.
 
-    if not api_key:
-        raise ValueError( "OpenRouter API key is not configured." )
+    Args:
+        price (str | None) : Per-token price as reported by the endpoint.
 
-    request = urllib.request.Request(
-        _models_url( settings.get( "pi.openrouter.base_url" ) or "https://openrouter.ai/api/v1" ),
-        headers = { "Authorization" : f"Bearer {api_key}" },
-    )
+    Returns:
+        float : Price per million tokens, 0.0 when missing or invalid.
+    """
+    try:
+        return round( float( price or 0 ) * 1_000_000, 6 )
 
-    with urllib.request.urlopen( request, timeout = 30 ) as response:
+    except ( TypeError, ValueError ):
+        return 0.0
+
+
+def _short_label( model_id : str ) -> str:
+    """
+    Derive a readable label from a bare model ID. Local runtimes such
+    as llama.cpp report path-style IDs and no name field at all.
+
+    Args:
+        model_id (str) : Raw model ID from the endpoint.
+
+    Returns:
+        str : Last path segment with quant noise softened.
+    """
+    label = model_id.rsplit( "/", 1 )[ -1 ]
+
+    quant = ""
+    if ":" in label:
+        label, quant = label.rsplit( ":", 1 )
+        quant = f" {quant}"
+
+    if label.endswith( "-GGUF" ):
+        label = label[ :-5 ]
+
+    return label + quant
+
+
+def _normalize_discovered_model( item : dict ) -> dict | None:
+    model_id = item.get( "id" )
+
+    if not model_id:
+        return None
+
+    pricing        = item.get( "pricing" ) or {}
+    top            = item.get( "top_provider" ) or {}
+    limit          = item.get( "limit" ) or {}
+    context_window = item.get( "context_length" ) or limit.get( "context" )
+    max_tokens     = top.get( "max_completion_tokens" ) or limit.get( "output" )
+    modalities     = ( item.get( "architecture" ) or {} ).get( "input_modalities" ) or [ "text" ]
+    supported      = [ m for m in modalities if m in ( "text", "image" ) ] or [ "text" ]
+
+    if not max_tokens and item.get( "owned_by" ) == "llamacpp":
+        max_tokens = context_window
+
+    return {
+        "model_id"       : model_id,
+        "label"          : item.get( "name" ) or _short_label( model_id ),
+        "context_window" : context_window,
+        "max_tokens"     : max_tokens,
+        "reasoning"      : "reasoning" in ( item.get( "supported_parameters" ) or [] ),
+        "input"          : supported,
+        "cost"           : {
+            "input"      : _per_million( pricing.get( "prompt" ) ),
+            "output"     : _per_million( pricing.get( "completion" ) ),
+            "cacheRead"  : _per_million( pricing.get( "input_cache_read" ) ),
+            "cacheWrite" : 0,
+        },
+    }
+
+
+def _discover_models( endpoint : dict | None ) -> list[dict]:
+    if not endpoint:
+        raise ValueError( "Configure an inference endpoint first." )
+
+    api_key       = endpoint[ "api_key" ]
+    headers       = { "User-Agent" : "poetriage/1.0" }
+    model_request = urllib.request.Request( _models_url( endpoint[ "base_url" ] ), headers = headers )
+
+    if api_key:
+        model_request.add_unredirected_header( "Authorization", f"Bearer {api_key}" )
+
+    with urllib.request.urlopen( model_request, timeout = 30 ) as response:
         payload = json.loads( response.read().decode( "utf-8" ) )
 
     models = payload.get( "data", [] ) if isinstance( payload, dict ) else []
+
     result = []
-
     for item in models:
-        model_id = item.get( "id" ) if isinstance( item, dict ) else None
-        if not model_id:
-            continue
+        normalized = _normalize_discovered_model( item )
 
-        result.append({
-            "model_id" : model_id,
-            "label"    : item.get( "name" ) or model_id,
-        })
+        if normalized:
+            result.append( normalized )
 
     return result
-
-
-def _discovered_model_ids() -> set:
-    return { item[ "model_id" ] for item in _discover_openrouter_models() }
 
 
 @ADMIN_BP.route( "/users",  methods = [ "GET" ] )
@@ -226,6 +293,56 @@ def update_user( user_id : str ):
     return jsonify( row_to_user_dict( rows[ 0 ] ) ), 200
 
 
+@ADMIN_BP.route( "/settings",  methods = [ "GET", "PATCH" ] )
+@ADMIN_BP.route( "/settings/", methods = [ "GET", "PATCH" ] )
+@login_required
+@admin_required
+def endpoint_settings():
+    """
+    Endpoint:
+        GET   /api/admin/settings
+        PATCH /api/admin/settings   api_key: null keeps the saved key, "" clears it.
+
+    Returns:
+        200 endpoint state (api key is never returned, only a last-4 hint)
+        400 invalid settings, 409 endpoint in use
+    """
+    if request.method == "GET":
+        return _endpoint_response()
+
+    data = request.get_json( silent = True )
+
+    if not isinstance( data, dict ) or not isinstance( data.get( "base_url" ), str ):
+        return jsonify({ "status" : "error", "error" : "Base URL is required." }), 400
+
+    api_key = data.get( "api_key" )
+    if api_key is not None and not isinstance( api_key, str ):
+        return jsonify({ "status" : "error", "error" : "Invalid API key." }), 400
+
+    try:
+        save_endpoint( data[ "base_url" ], api_key )
+
+    except ValueError as error:
+        return jsonify({ "status" : "error", "error" : str( error ) }), 400
+
+    except RuntimeError as error:
+        return jsonify({ "status" : "error", "error" : str( error ) }), 409
+
+    return _endpoint_response()
+
+
+def _endpoint_response():
+    endpoint = get_active_endpoint() or {}
+    api_key  = endpoint.get( "api_key" ) or ""
+
+    return jsonify({
+        "base_url"     : endpoint.get( "base_url", "" ),
+        "api_key_set"  : bool( api_key ),
+        "api_key_hint" : f"...{api_key[-4:]}" if len( api_key ) > 4 else None,
+        "endpoints"    : list_endpoints(),
+    }), 200
+
+
 @ADMIN_BP.route( "/models",  methods = [ "GET" ] )
 @ADMIN_BP.route( "/models/", methods = [ "GET" ] )
 @login_required
@@ -244,14 +361,18 @@ def get_allowed_models():
 @admin_required
 def discover_models():
     try:
-        return jsonify( _discover_openrouter_models() ), 200
+        return jsonify( _discover_models( get_active_endpoint() ) ), 200
 
     except ValueError as e:
         return jsonify( { "status" : "error", "error" : str( e ) } ), 400
 
+    except urllib.error.HTTPError as e:
+        print( f"[ADMIN][!] Model discovery failed. Error: ", e )
+        return jsonify( { "status" : "error", "error" : f"Endpoint returned HTTP {e.code}." } ), 502
+
     except ( urllib.error.URLError, json.JSONDecodeError ) as e:
         print( f"[ADMIN][!] Model discovery failed. Error: ", e )
-        return jsonify( { "status" : "error", "error" : "Could not discover models." } ), 502
+        return jsonify( { "status" : "error", "error" : "Could not reach endpoint." } ), 502
 
 
 @ADMIN_BP.route( "/models",  methods = [ "POST" ] )
@@ -266,18 +387,29 @@ def add_model():
         return jsonify( { "status" : "required fields not met" } ), 406
 
     try:
-        if model_id not in _discovered_model_ids():
-            return jsonify( { "status" : "error", "error" : "Model was not found from provider discovery." } ), 400
+        endpoint = get_active_endpoint()
+        models   = _discover_models( endpoint )
+        found    = next( ( item for item in models if item[ "model_id" ] == model_id ), None )
 
     except ValueError as e:
         return jsonify( { "status" : "error", "error" : str( e ) } ), 400
 
+    except urllib.error.HTTPError as e:
+        print( f"[ADMIN][!] Model validation discovery failed. Error: ", e )
+        return jsonify( { "status" : "error", "error" : f"Endpoint returned HTTP {e.code}." } ), 502
+
     except ( urllib.error.URLError, json.JSONDecodeError ) as e:
         print( f"[ADMIN][!] Model validation discovery failed. Error: ", e )
-        return jsonify( { "status" : "error", "error" : "Could not validate model." } ), 502
+        return jsonify( { "status" : "error", "error" : "Could not reach endpoint." } ), 502
 
-    if not add_allowed_model( model_id, data.get( "label" ), data.get( "tags" ) or [] ):
-        return jsonify( { "status" : "error" } ), 500
+    if not found:
+        return jsonify( { "status" : "error", "error" : "Model was not found from provider discovery." } ), 400
+
+    try:
+        add_allowed_model( endpoint[ "id" ], found, data.get( "label" ) or found[ "label" ], data.get( "tags", [] ) )
+
+    except ValueError as error:
+        return jsonify({ "status" : "error", "error" : str( error ) }), 409
 
     return jsonify({
         "default_model" : default_model(),
@@ -300,12 +432,9 @@ def update_model( model_id : str ):
             model_id    = model_id,
             label       = data.get( "label" ),
             is_enabled  = is_enabled,
+            is_default  = is_default,
             tags        = data.get( "tags" ) or [],
         )
-
-        if is_default:
-            upsert_setting( "pi.model", model_id )
-            sync_pi_config( load_pi_settings() )
 
     except ValueError as e:
         return jsonify( { "status" : "error", "error" : str( e ) } ), 400

@@ -29,11 +29,27 @@ export function AdminUsersPage() {
   const [selectedDiscovery, setSelectedDiscovery] = useState('')
   const [discoveryMenuOpen, setDiscoveryMenuOpen] = useState(false)
   const [discoveryQuery, setDiscoveryQuery] = useState('')
+  const [settingsLoading, setSettingsLoading] = useState(true)
+  const [savingSettings, setSavingSettings] = useState(false)
+  const [baseUrl, setBaseUrl] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [settings, setSettings] = useState({ endpoints: [] })
+  const [clearApiKey, setClearApiKey] = useState(false)
+  const selectedUrl = baseUrl.trim().replace(/\/+$/, '')
+  const savedEndpoint = settings.endpoints.find((endpoint) => endpoint.base_url === selectedUrl)
+  const apiKeyHint = selectedUrl === settings.base_url && settings.api_key_hint
+  const settingsBusy = settingsLoading || savingSettings
+
+  function changeUrl(url) {
+    setBaseUrl(url)
+    setApiKey('')
+    setClearApiKey(false)
+  }
 
   function modelName(model) {
     const label = model?.label || model?.model_id || ''
-    const maker = (model?.model_id || '').split('/')[0]
-    return maker && label.toLowerCase().startsWith(maker.toLowerCase()) ? label.slice(maker.length).replace(/^[:\s-]+/, '') : label
+    const maker = (model?.model_id || '').includes('/') ? model.model_id.split('/')[0] : ''
+    return maker && label.toLowerCase().startsWith(maker.toLowerCase()) ? label.slice(maker.length).replace(/^[/:\s-]+/, '') : label
   }
 
   async function loadUsers() {
@@ -57,9 +73,49 @@ export function AdminUsersPage() {
     }
   }
 
+  async function loadSettings() {
+    setSettingsLoading(true)
+    try {
+      const data = await fetchJson('/api/admin/settings')
+      setSettings(data)
+      changeUrl(data.base_url)
+    } catch (err) {
+      toast({ tone: 'danger', title: 'Could not load endpoint settings', description: err.message })
+    } finally {
+      setSettingsLoading(false)
+    }
+  }
+
+  async function saveSettings(event) {
+    event.preventDefault()
+    if (!baseUrl.trim()) {
+      toast({ tone: 'danger', title: 'Base URL is required' })
+      return
+    }
+    setSavingSettings(true)
+    try {
+      const body = { base_url: baseUrl.trim(), api_key: clearApiKey ? '' : apiKey.trim() || null }
+      const data = await fetchJson('/api/admin/settings', { method: 'PATCH', body })
+      setSettings(data)
+      changeUrl(data.base_url)
+      setModels([])
+      setDiscovered([])
+      setSelectedDiscovery('')
+      setDiscoveryQuery('')
+      setDiscoveryMenuOpen(false)
+      toast({ tone: 'success', title: 'Endpoint settings saved' })
+      await Promise.all([loadModels(), discoverModels()])
+    } catch (err) {
+      toast({ tone: 'danger', title: 'Could not save endpoint settings', description: err.message })
+    } finally {
+      setSavingSettings(false)
+    }
+  }
+
   useEffect(() => {
     loadUsers()
     loadModels()
+    loadSettings()
   }, [])
 
   useEffect(() => {
@@ -132,6 +188,7 @@ export function AdminUsersPage() {
   }
 
   function openDiscoveryMenu() {
+    if (settingsBusy) return
     setDiscoveryMenuOpen(true)
     if (!discovered.length && !discovering) discoverModels()
   }
@@ -245,6 +302,31 @@ export function AdminUsersPage() {
             </table>
           </div>
           {!loading && !users.length ? <p className="mt-4 rounded-md border border-dashed border-slate-400 bg-slate-50 p-6 text-center text-sm text-slate-600">No operators found. Provision the first operator above.</p> : null}
+        </Card>
+        <Card polished>
+          <div>
+            <h2 className="text-base font-semibold text-slate-950">Endpoint Settings</h2>
+            <p className="mt-1 text-sm text-slate-600">OpenAI-compatible endpoint used for analysis. Model discovery below uses this connection.</p>
+          </div>
+          <form className="mt-4 grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-start" onSubmit={saveSettings}>
+            <Input id="endpoint-base-url" label="Base URL" list="saved-endpoints" hint="Choose a saved URL or enter the full base URL, including the version path." value={baseUrl} onChange={(event) => changeUrl(event.target.value)} polished disabled={settingsBusy} />
+            <datalist id="saved-endpoints">
+              {settings.endpoints.map(({ base_url }) => <option key={base_url} value={base_url} />)}
+            </datalist>
+            <div className="grid gap-1">
+              <PasswordInput id="endpoint-api-key" label="API key (optional)" value={apiKey} onChange={(event) => setApiKey(event.target.value)} polished disabled={settingsBusy || clearApiKey}
+                hint={savedEndpoint?.api_key_set ? `Saved${apiKeyHint ? ` (${apiKeyHint})` : ''}. Leave blank to keep.` : 'Leave blank for a server without authentication.'} />
+              {savedEndpoint?.api_key_set && (
+                <label className="flex items-center gap-2 text-sm text-slate-700">
+                  <input type="checkbox" checked={clearApiKey} disabled={settingsBusy} onChange={(event) => { setClearApiKey(event.target.checked); setApiKey('') }} />
+                  Clear saved key on save
+                </label>
+              )}
+            </div>
+            <div className="lg:pt-[26px]">
+              <Button type="submit" variant="primary" disabled={settingsBusy || discovering || !!busyModel} polished className="w-full lg:w-auto">Save</Button>
+            </div>
+          </form>
         </Card>
         <Card polished>
           <div>

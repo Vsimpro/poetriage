@@ -8,12 +8,15 @@ import argparse, os, uuid
 from datetime import datetime
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+load_dotenv( Path( __file__ ).resolve().with_name( ".env" ) )
+
 from api.bootstrap import create_default_admin
 from api.database import main    as sqlite
 from api.database import queries as sqlite_queries
 from src.analysis import run_analysis_for_sample, update_file_with_result
-from src.model_settings import seed_allowed_models
-from src.pi_settings import initialize_settings_from_env
+from src.model_settings import initialize_inference_tables
 
 
 
@@ -32,13 +35,9 @@ def initialize( database_path : str, admin_creds_file : str ) -> None:
         "Users"        : sqlite_queries.Users.create_users_table,
         "Files"        : sqlite_queries.Files.create_files_table,
         "AnalysisJobs" : sqlite_queries.AnalysisJobs.create_analysis_jobs_table,
-        "AppSettings"  : sqlite_queries.AppSettings.create_app_settings_table,
-        "AllowedModels" : sqlite_queries.AllowedModels.create_allowed_models_table,
     })
     sqlite.ensure_column( "AnalysisJobs", "model", "TEXT" )
-     
-    initialize_settings_from_env()
-    seed_allowed_models()
+    initialize_inference_tables()
     Path( admin_creds_file ).parent.mkdir( parents = True, exist_ok = True )
     create_default_admin( admin_creds_file )
 

@@ -1,43 +1,27 @@
+"""Generate Pi's managed provider while preserving user preferences and MCP servers."""
 import json, os
-
-from datetime import datetime
 from pathlib import Path
 
-from api.database import main as sqlite
-from api.database import queries as sqlite_queries
+from src.container import REMNUX_CONTAINER, REMNUX_TIMEOUT
 
 
-SETTING_DEFAULTS = {
-    "pi.provider"            : ("PI_PROVIDER", "openrouter", 0),
-    "pi.model"               : ("PI_MODEL", "z-ai/glm-5.3-flash", 0),
-    "pi.openrouter.api_key"  : ("PI_OPENROUTER_API_KEY", "", 1),
-    "pi.openrouter.base_url" : ("PI_OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1", 0),
-    "pi.remnux.container"    : ("PI_REMNUX_CONTAINER", "remnux-pi", 0),
-    "pi.remnux.timeout"      : ("PI_REMNUX_TIMEOUT", "600", 0),
+PI_PROVIDER       = "poetriage"
+MAX_OUTPUT_TOKENS = 32768
+
+MODEL_COMPATIBILITY = {
+    "supportsDeveloperRole"    : False,
+    "supportsReasoningEffort"  : True,
+    "supportsUsageInStreaming" : True,
+    "supportsStrictMode"       : False,
+    "maxTokensField"           : "max_tokens",
 }
 
 
-#
-#   Metadata helpers
-#
-def _now() -> str:          return datetime.now().isoformat()
-
-def pi_agent_dir() -> Path: return Path( os.getenv( "PI_CODING_AGENT_DIR", "data/pi-agent" ) )
-
-def _setting_value( key : str ) -> str:
-    env_name, fallback, _is_secret = SETTING_DEFAULTS[ key ]
-    return os.getenv( env_name, fallback )
-
-
-#
-#   JSON helpers
-#
-def _read_json( path : Path, default : dict ) -> dict:
+def _read_json( path : Path ) -> dict:
     if not path.exists():
-        return dict( default )
+        return {}
 
-    with open( path, "r", encoding = "utf-8" ) as file:
-        data = json.load( file )
+    data = json.loads( path.read_text( encoding = "utf-8" ) )
 
     if not isinstance( data, dict ):
         raise ValueError( f"Pi config must be a JSON object: {path}" )
@@ -46,124 +30,54 @@ def _read_json( path : Path, default : dict ) -> dict:
 
 
 def _write_json( path : Path, data : dict ) -> None:
-    path.parent.mkdir( parents = True, exist_ok = True )
     temp = path.with_name( f"{path.name}.tmp-{os.getpid()}" )
 
     with open( temp, "w", encoding = "utf-8" ) as file:
+        os.fchmod( file.fileno(), 0o600 )
         json.dump( data, file, indent = 2 )
         file.write( "\n" )
 
     temp.replace( path )
 
 
-
-def _model_entry( model : str ) -> dict:
-    if model == "z-ai/glm-5.3-flash":
-        return {
-            "id"            : model,
-            "name"          : model,
-            "reasoning"     : True,
-            "input"         : [ "text", "image" ],
-            "contextWindow" : 1048576,
-            "maxTokens"     : 131072,
-            "cost"          : {
-                "input"      : 0.075,
-                "output"     : 0.25,
-                "cacheRead"  : 0.015,
-                "cacheWrite" : 0,
-            },
-        }
+def _model_entry( model : dict ) -> dict:
+    metadata   = model.get( "meta" ) or {}
+    max_tokens = metadata.get( "max_tokens" ) or 8192
 
     return {
-        "id"            : model,
-        "name"          : model,
-        "reasoning"     : False,
-        "input"         : [ "text" ],
-        "contextWindow" : 131072,
-        "maxTokens"     : 8192,
-        "cost"          : {
-            "input"      : 0,
-            "output"     : 0,
-            "cacheRead"  : 0,
-            "cacheWrite" : 0,
-        },
+        "id"            : model[ "model_id" ],
+        "name"          : model[ "label" ],
+        "reasoning"     : bool( metadata.get( "reasoning" ) ),
+        "input"         : metadata.get( "input" ) or [ "text" ],
+        "contextWindow" : metadata.get( "context_window" ) or 131072,
+        "maxTokens"     : min( max_tokens, MAX_OUTPUT_TOKENS ),
+        "cost"          : metadata.get( "cost" ) or { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
     }
 
 
-#
-#   Interface
-#
-def initialize_settings_from_env() -> None:
-    for key, (_env_name, _fallback, is_secret) in SETTING_DEFAULTS.items():
-        value = _setting_value( key )
-        sqlite.insert_data(
-            sqlite_queries.AppSettings.insert_setting_if_missing,
-            ( key, value, is_secret, _now() ),
-        )
-
-        rows = sqlite.query_database(
-            sqlite_queries.AppSettings.get_setting_by_key,
-            ( key, ),
-        )
-
-        if is_secret and value and rows and not rows[ 0 ][ 1 ]:
-            sqlite.update_data(
-                sqlite_queries.AppSettings.update_setting,
-                ( value, is_secret, _now(), key ),
-            )
-
-
-def upsert_setting( key : str, value : str, is_secret : int = 0 ) -> None:
-    sqlite.insert_data(
-        sqlite_queries.AppSettings.upsert_setting,
-        ( key, value, is_secret, _now() ),
-    )
-
-
-def load_pi_settings() -> dict:
-    settings = {
-        key : _setting_value( key )
-        for key in SETTING_DEFAULTS
+def write_models_json( config_dir : Path, base_url : str, model : dict ) -> None:
+    """Write only the selected provider and model. Pi resolves the key at runtime."""
+    provider = {
+        "baseUrl" : base_url,
+        "api"     : "openai-completions",
+        "apiKey"  : "$POETRIAGE_API_KEY",
+        "models"  : [ _model_entry( model ) ],
+        "compat"  : MODEL_COMPATIBILITY,
     }
 
-    rows = sqlite.query_database( sqlite_queries.AppSettings.get_all_settings )
-    for key, value, _is_secret, _updated_at in rows:
-        if key in settings and value is not None:
-            settings[ key ] = value
-
-    return settings
+    _write_json( config_dir / "models.json", { "providers" : { PI_PROVIDER : provider } } )
 
 
-def sync_models_json( config_dir : Path, settings : dict ) -> None:
-    path = config_dir / "models.json"
-    data = _read_json( path, { "providers" : {} } )
-
-    providers  = data.setdefault( "providers", {} )
-    openrouter = providers.setdefault( "openrouter", {} )
-    model      = settings[ "pi.model" ]
-
-    openrouter[ "baseUrl" ] = settings[ "pi.openrouter.base_url" ]
-    openrouter[ "api" ]     = "openai-completions"
-    openrouter[ "apiKey" ]  = settings[ "pi.openrouter.api_key" ]
-    openrouter[ "compat" ]  = {
-        "supportsDeveloperRole"      : False,
-        "supportsReasoningEffort"    : True,
-        "supportsUsageInStreaming"   : True,
-        "supportsStrictMode"         : False,
-        "maxTokensField"             : "max_tokens",
-    }
-
-    openrouter[ "models" ] = [ _model_entry( model ) ]
-
-    _write_json( path, data )
-
-
-def sync_settings_json( config_dir : Path, settings : dict ) -> None:
+def initialize_settings_json( config_dir : Path ) -> None:
+    """Pi receives the model and provider on the command line."""
     path = config_dir / "settings.json"
-    data = _read_json( path, {} )
+    data = _read_json( path )
 
-    data[ "defaultModel" ]    = settings[ "pi.model" ]
-    data[ "defaultProvider" ] = settings[ "pi.provider" ]
+    if path.exists() and "defaultModel" not in data and "defaultProvider" not in data:
+        return
+
+    data.pop( "defaultModel", None )
+    data.pop( "defaultProvider", None )
     data.setdefault( "lastChangelogVersion", "0.84.3" )
     data.setdefault( "theme", "dark" )
     data.setdefault( "skills", [] )
@@ -173,28 +87,10 @@ def sync_settings_json( config_dir : Path, settings : dict ) -> None:
     _write_json( path, data )
 
 
-def _set_arg_value( args : list, prefix : str, value : str ) -> list:
-    updated = False
-    result  = []
-
-    for arg in args:
-        if isinstance( arg, str ) and arg.startswith( prefix ):
-            result.append( f"{prefix}{value}" )
-            updated = True
-            continue
-
-        result.append( arg )
-
-    if not updated:
-        result.append( f"{prefix}{value}" )
-
-    return result
-
-
-def sync_mcp_json( config_dir : Path, settings : dict ) -> None:
-    path = config_dir / "mcp.json"
-    data = _read_json( path, { "mcpServers" : {} } )
-
+def sync_mcp_json( config_dir : Path ) -> None:
+    """Update the deployment arguments without replacing custom MCP servers."""
+    path    = config_dir / "mcp.json"
+    data    = _read_json( path )
     servers = data.setdefault( "mcpServers", {} )
     remnux  = servers.setdefault( "remnux", {} )
     args    = remnux.setdefault( "args", [ "-y", "@remnux/mcp-server@0.1.70", "--mode=docker" ] )
@@ -205,27 +101,22 @@ def sync_mcp_json( config_dir : Path, settings : dict ) -> None:
     remnux.setdefault( "directTools", False )
     remnux.setdefault( "approveTools", False )
 
-    args = _set_arg_value( args, "--container=", settings[ "pi.remnux.container" ] )
-    args = _set_arg_value( args, "--timeout=", settings[ "pi.remnux.timeout" ] )
-    remnux[ "args" ] = args
+    arguments = [ arg for arg in args if not arg.startswith( ( "--container=", "--timeout=" ) ) ]
+    remnux[ "args" ] = arguments + [ f"--container={REMNUX_CONTAINER}", f"--timeout={REMNUX_TIMEOUT}" ]
 
     _write_json( path, data )
 
 
-def sync_auth_json( config_dir : Path ) -> None:
-    path = config_dir / "auth.json"
-    if not path.exists():
-        _write_json( path, {} )
-
-
-def sync_pi_config( settings : dict | None = None ) -> dict:
-    settings   = settings or load_pi_settings()
-    config_dir = pi_agent_dir()
+def generate_pi_config( config_dir : Path, base_url : str, model : dict ) -> None:
+    """Prepare Pi for a single analysis using the endpoint selected by the admin."""
     config_dir.mkdir( parents = True, exist_ok = True )
+    write_models_json( config_dir, base_url, model )
+    initialize_settings_json( config_dir )
+    sync_mcp_json( config_dir )
 
-    sync_models_json( config_dir, settings )
-    sync_settings_json( config_dir, settings )
-    sync_mcp_json( config_dir, settings )
-    sync_auth_json( config_dir )
+    auth_path = config_dir / "auth.json"
+    auth      = _read_json( auth_path )
 
-    return settings
+    if PI_PROVIDER in auth:
+        del auth[ PI_PROVIDER ]
+        _write_json( auth_path, auth )

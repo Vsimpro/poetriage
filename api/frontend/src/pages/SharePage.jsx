@@ -55,7 +55,7 @@ export function SharePage() {
       {error ? (
         <Card polished><Alert tone="danger">{error}</Alert></Card>
       ) : (
-        <div className="grid gap-4">
+        <div className="grid grid-cols-1 gap-4">
           <Card polished>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
@@ -66,7 +66,7 @@ export function SharePage() {
               </div>
             </div>
           </Card>
-          <div className="grid gap-4 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <Card compact polished>
               <h2 className="text-base font-semibold text-slate-950">File Metadata</h2>
               <dl className="mt-2">

@@ -2,16 +2,17 @@ import argparse, os, sys, time, traceback, uuid
 
 from datetime import datetime
 from pathlib import Path
+from dotenv import load_dotenv
 
 ROOT = Path( __file__ ).resolve().parent
 sys.path.insert( 0, str( ROOT ) )
+load_dotenv( ROOT / ".env" )
 
 from api.database import main    as sqlite
 from api.database import queries as sqlite_queries
 
 from src.analysis import *
-from src.model_settings import seed_allowed_models
-from src.pi_settings import initialize_settings_from_env
+from src.model_settings import initialize_inference_tables
 
 
 #
@@ -64,13 +65,9 @@ def initialize( database_path : str ):
         "Users"        : sqlite_queries.Users.create_users_table,
         "Files"        : sqlite_queries.Files.create_files_table,
         "AnalysisJobs" : sqlite_queries.AnalysisJobs.create_analysis_jobs_table,
-        "AppSettings"  : sqlite_queries.AppSettings.create_app_settings_table,
-        "AllowedModels" : sqlite_queries.AllowedModels.create_allowed_models_table,
     })
     sqlite.ensure_column( "AnalysisJobs", "model", "TEXT" )
-     
-    initialize_settings_from_env()
-    seed_allowed_models()
+    initialize_inference_tables()
 
 
 def claim_job( worker_id : str ):

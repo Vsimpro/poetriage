@@ -278,7 +278,7 @@ export function DashboardPage() {
 
   return (
     <>
-      <PageHeader title="Upload Dashboard" description="Send a sample into triage, then review its metadata before starting analysis." />
+      <PageHeader title="Upload Dashboard" description="Select a model and upload a sample to queue it for analysis." />
       <div className="grid gap-4 lg:grid-cols-[360px_1fr] lg:items-start">
         <Card polished className="min-w-0 p-4">
           <div className="mb-3">
@@ -512,9 +512,9 @@ function SampleLibrary({ files, copiedSha, copySha256, toggleRowMenu }) {
                 <CompactStatusBadge tone={statusTone(displayStatus(file))}>{displayStatus(file)}</CompactStatusBadge>
               </td>
               <td className="h-[54px] max-w-[260px] border-b border-slate-200 pr-5">
-                <Link className="inline-flex max-w-full items-center gap-2 text-[14px] font-semibold text-slate-950 underline-offset-4 hover:text-slate-900 hover:underline focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600" to={`/file/${file.sha256}`}>
+                <Link className="flex w-fit max-w-full items-center gap-2 text-sm font-semibold leading-6 text-slate-950 underline-offset-4 hover:text-slate-900 hover:underline focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600" to={`/file/${file.sha256}`} title={file.filename}>
                   <FileText className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
-                  <span className="truncate" title={file.filename}>{file.filename}</span>
+                  <span className="relative top-0.5 truncate">{file.filename}</span>
                 </Link>
               </td>
               <td className="h-[54px] border-b border-slate-200 pr-5 text-right text-[13px] tabular-nums text-slate-600">{formatBytes(file.size)}</td>
@@ -608,7 +608,7 @@ function CompactStatusBadge({ children, tone }) {
     neutral: 'border-slate-300 bg-slate-100 text-slate-700',
   }
 
-  return <span className={`inline-flex h-6 items-center rounded border px-2 text-[12px] font-medium leading-none ${tones[tone] || tones.neutral}`}>{children}</span>
+  return <span className={`flex h-6 w-20 items-center justify-center rounded border text-[12px] font-medium leading-none ${tones[tone] || tones.neutral}`}>{children}</span>
 }
 
 function VisibilityLabel({ isPublic }) {

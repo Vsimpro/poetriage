@@ -413,49 +413,105 @@ class AnalysisJobs:
     """
 
 
+class InferenceEndpoints:
+    create_endpoints_table = """
+        CREATE TABLE IF NOT EXISTS InferenceEndpoints (
+            id            INTEGER PRIMARY KEY,
+            base_url      TEXT UNIQUE NOT NULL,
+            api_key       TEXT,
+            default_model TEXT,
+            is_active     INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1))
+        );
+    """
+
+    create_active_endpoint_index = """
+        CREATE UNIQUE INDEX IF NOT EXISTS one_active_endpoint
+        ON InferenceEndpoints (is_active) WHERE is_active = 1;
+    """
+
+    get_active_endpoint = """
+        SELECT id, base_url, api_key, default_model
+        FROM InferenceEndpoints WHERE is_active = 1;
+    """
+
+    get_saved_endpoints = """
+        SELECT base_url, api_key IS NOT NULL
+        FROM InferenceEndpoints ORDER BY base_url COLLATE NOCASE;
+    """
+
+    endpoint_switch_blocked = """
+        SELECT 1 FROM InferenceEndpoints
+        WHERE is_active = 1 AND base_url != ?
+        AND EXISTS (SELECT 1 FROM AnalysisJobs WHERE status IN ('queued', 'running'));
+    """
+
+    deactivate_endpoint = "UPDATE InferenceEndpoints SET is_active = 0 WHERE is_active = 1;"
+
+    save_endpoint = """
+        INSERT INTO InferenceEndpoints (base_url, api_key, is_active)
+        VALUES (:base_url, NULLIF(:api_key, ''), 1)
+        ON CONFLICT(base_url) DO UPDATE SET
+            api_key   = NULLIF(COALESCE(:api_key, api_key), ''),
+            is_active = 1;
+    """
+
+    set_default_model = """
+        UPDATE InferenceEndpoints SET default_model = ?
+        WHERE id = ? AND is_active = 1;
+    """
+
+
 class AllowedModels:
     create_allowed_models_table = """
     CREATE TABLE IF NOT EXISTS AllowedModels (
         id          TEXT      PRIMARY KEY,
-        model_id    TEXT      UNIQUE NOT NULL,
+        endpoint_id INTEGER   NOT NULL REFERENCES InferenceEndpoints(id),
+        model_id    TEXT      NOT NULL,
         label       TEXT,
         is_enabled  INTEGER   DEFAULT 1,
         tags        TEXT,
+        meta        TEXT,
         created_at  TIMESTAMP NOT NULL,
-        updated_at  TIMESTAMP NOT NULL
+        updated_at  TIMESTAMP NOT NULL,
+        UNIQUE (endpoint_id, model_id)
     );
     """
 
     insert_model = """
-        INSERT OR IGNORE INTO AllowedModels (
-            id,
-            model_id,
-            label,
-            is_enabled,
-            tags,
-            created_at,
-            updated_at
-        )
-        VALUES (?,?,?,?,?,?,?);
+    INSERT INTO AllowedModels (
+        id,
+        endpoint_id,
+        model_id,
+        label,
+        is_enabled,
+        tags,
+        meta,
+        created_at,
+        updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?)
+    ON CONFLICT( endpoint_id, model_id ) DO UPDATE SET
+        meta       = excluded.meta,
+        updated_at = excluded.updated_at;
     """
 
     get_all_models = """
-        SELECT id, model_id, label, is_enabled, tags, created_at, updated_at
+        SELECT id, model_id, label, is_enabled, tags, created_at, updated_at, meta
         FROM AllowedModels
+        WHERE endpoint_id = ?
         ORDER BY label COLLATE NOCASE ASC, model_id COLLATE NOCASE ASC;
     """
 
     get_enabled_models = """
-        SELECT id, model_id, label, is_enabled, tags, created_at, updated_at
+        SELECT id, model_id, label, is_enabled, tags, created_at, updated_at, meta
         FROM AllowedModels
-        WHERE is_enabled = 1
+        WHERE endpoint_id = ? AND is_enabled = 1
         ORDER BY label COLLATE NOCASE ASC, model_id COLLATE NOCASE ASC;
     """
 
     get_model_by_model_id = """
-        SELECT id, model_id, label, is_enabled, tags, created_at, updated_at
+        SELECT id, model_id, label, is_enabled, tags, created_at, updated_at, meta
         FROM AllowedModels
-        WHERE model_id = ?;
+        WHERE endpoint_id = ? AND model_id = ?;
     """
 
     update_model = """
@@ -467,59 +523,7 @@ class AllowedModels:
     count_enabled_models = """
         SELECT COUNT(*)
         FROM AllowedModels
-        WHERE is_enabled = 1;
-    """
-
-
-class AppSettings:
-    create_app_settings_table = """
-    CREATE TABLE IF NOT EXISTS AppSettings (
-        key        TEXT      PRIMARY KEY,
-        value      TEXT,
-        is_secret  INTEGER   DEFAULT 0,
-        updated_at TIMESTAMP NOT NULL
-    );
-    """
-
-    insert_setting_if_missing = """
-        INSERT OR IGNORE INTO AppSettings (
-            key,
-            value,
-            is_secret,
-            updated_at
-        )
-        VALUES (?,?,?,?);
-    """
-
-    get_all_settings = """
-        SELECT key, value, is_secret, updated_at
-        FROM AppSettings;
-    """
-
-    get_setting_by_key = """
-        SELECT key, value, is_secret, updated_at
-        FROM AppSettings
-        WHERE key = ?;
-    """
-
-    update_setting = """
-        UPDATE AppSettings
-        SET value = ?, is_secret = ?, updated_at = ?
-        WHERE key = ?;
-    """
-
-    upsert_setting = """
-        INSERT INTO AppSettings (
-            key,
-            value,
-            is_secret,
-            updated_at
-        )
-        VALUES (?,?,?,?)
-        ON CONFLICT(key) DO UPDATE SET
-            value = excluded.value,
-            is_secret = excluded.is_secret,
-            updated_at = excluded.updated_at;
+        WHERE endpoint_id = ? AND is_enabled = 1;
     """
 
 def create_user_insert_tuple(
@@ -601,19 +605,16 @@ def create_analysis_job_insert_tuple(
     )
 
 
-def create_allowed_model_insert_tuple(
-    model_id   : str,
-    label      : str | None = None,
-    tags       : str = "[]",
-    is_enabled : int = 1,
-) -> tuple:
+def create_allowed_model_insert_tuple( endpoint_id : int, model_id : str, label : str, tags : str, meta : str ) -> tuple:
     now = datetime.now().isoformat()
     return (
         str(uuid.uuid4()),
+        endpoint_id,
         model_id,
         label or model_id,
-        is_enabled,
+        1,
         tags,
+        meta,
         now,
         now,
     )
