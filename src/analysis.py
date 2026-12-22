@@ -1,12 +1,14 @@
-import hashlib, json
+import hashlib, json, os, re
 
+from datetime import datetime
 from pathlib import Path
 
 import src.container as container
 
 from prompts.manager import PromptManager as Prompts
-from src.pi          import run_pi
-from src.pi_settings import load_pi_settings, sync_pi_config
+from src.model_settings import resolve_inference
+from src.pi import PI_CONFIG, run_pi
+from src.pi_settings import generate_pi_config
 
 
 PROMPT_MANAGER = Prompts()
@@ -120,6 +122,36 @@ def normalize_structured_data( value ):
 
 
 
+def no_report_error( run : dict ) -> str:
+    """
+    Build a precise failure message for a Pi run that produced no report.
+
+    Args:
+        run (dict) : Result dictionary returned by run_pi.
+
+    Returns:
+        str : Failure reason with stop cause, token usage and submit attempts.
+    """
+
+    parts = [
+        f"stopReason={ run.get( 'stop_reason' ) or 'unknown' }",
+        f"output_tokens={ run.get( 'output_tokens' ) }",
+        f"submit_attempts={ run.get( 'report_attempts', 0 ) }",
+        f"return_code={ run.get( 'return_code' ) }",
+    ]
+
+    provider_error = ( run.get( "error_message" ) or "" )[ :300 ].strip()
+    if provider_error:
+        parts.append( f"provider_error={ provider_error }" )
+
+    tail = ( run.get( "conversation" ) or "" )[ -300: ].replace( "\n", " " ).strip()
+    if tail:
+        parts.append( f"last_text=\"{ tail }\"" )
+
+    return "Pi ended without a structured report. " + ", ".join( parts )
+
+
+
 def run_analysis_for_sample( sample_path : str | Path, model : str | None = None ) -> dict:
     """
     Run the Pi malware analysis workflow for a local sample.
@@ -132,14 +164,8 @@ def run_analysis_for_sample( sample_path : str | Path, model : str | None = None
         dict : Normalized analysis result ready for database storage.
     """
     
-    settings = load_pi_settings()
-    if model:
-        settings[ "pi.model" ] = model
-
-    settings = sync_pi_config( settings )
-
-    if settings.get( "pi.provider" ) == "openrouter" and not settings.get( "pi.openrouter.api_key" ):
-        raise RuntimeError( "OpenRouter API key is not configured." )
+    endpoint, selected_model = resolve_inference( model )
+    generate_pi_config( PI_CONFIG, endpoint[ "base_url" ], selected_model )
 
     container.reset_container()
         
@@ -169,12 +195,20 @@ def run_analysis_for_sample( sample_path : str | Path, model : str | None = None
     #
     # Pi goes brr.
     #
-    
+
+    # Temporary per-run tool log for improvement runs. Resolve the directory
+    # from DATABASE_PATH so the worker writes it under the mounted /data
+    # volume instead of the ephemeral container layer.
+    safe_name = re.sub( r"[^A-Za-z0-9._-]", "_", sample.name )
+    log_dir   = Path( os.getenv( "DATABASE_PATH", "./data/database.db" ) ).resolve().parent / "pi-tool-logs"
+    tool_log  = log_dir / f"{datetime.now():%Y%m%d-%H%M%S}-{safe_name}.jsonl"
+
     run = run_pi(
         system_prompt = default_system_prompt,
         prompt        = "Analyze the supplied sample and call submit_structured_report as your final action.",
-        model         = settings.get( "pi.model" ),
-        provider      = settings.get( "pi.provider" )
+        model         = selected_model[ "model_id" ],
+        api_key       = endpoint[ "api_key" ],
+        log_path      = tool_log,
     )
 
     # Enrich the final report
@@ -185,7 +219,7 @@ def run_analysis_for_sample( sample_path : str | Path, model : str | None = None
     # Issue with the report generation -- fail the run.
     latest_path = report_details.get( "latestPath" )
     if not latest_path:
-        raise RuntimeError( "Pi did not submit a structured report at the end of the run." )
+        raise RuntimeError( no_report_error( run ) )
 
     # Prepare other metadata for the db insert.
     data        = json.loads( Path( latest_path ).read_text( encoding = "utf-8" ) )

@@ -1,0 +1,24 @@
+data/*
+*pycache*
+*.env
+*logs.txt*
+*sdad*
+reports/*
+node_modules/
+api/frontend/dist/
+
+# Local environment overrides
+.env.*
+!.env.md
+
+# Local databases and credentials
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.secret_key
+admin_credentials.txt
+
+# Local Docker overrides
+docker-compose.override.yml

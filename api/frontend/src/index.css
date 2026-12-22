@@ -104,6 +104,10 @@ input {
   overflow-wrap: anywhere;
 }
 
+.report-markdown th {
+  min-width: 6rem;
+}
+
 .report-markdown :is(h1, h2, h3) {
   color: rgb(var(--color-foreground));
   font-weight: 650;
@@ -222,14 +226,6 @@ input {
   background: transparent;
   color: inherit;
   padding: 0;
-}
-
-.report-markdown-polished p,
-.report-markdown-polished ul,
-.report-markdown-polished ol,
-.report-markdown-polished blockquote,
-.report-markdown-polished pre {
-  max-width: 92ch;
 }
 
 .report-markdown-polished :is(h1, h2, h3, h4) {

@@ -29,3 +29,9 @@ Optimize only the amount of unnecessary tool output added to model context.
 
 - There is no requirement to batch tool calls, minimize the number of tool calls,
   limit files inspected, or stop investigation early.
+
+Analysis completeness takes precedence over tool-output efficiency.
+Do not avoid necessary reverse engineering, evidence verification, or follow-up
+investigation to reduce context usage. Preserve exact evidence needed to
+independently verify consequential findings. Optimize redundant output,
+not analytical coverage.

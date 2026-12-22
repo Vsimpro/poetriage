@@ -15,13 +15,6 @@ services:
       SECRET_KEY_FILE: /data/.secret_key
       ADMIN_CREDS_FILE: /data/admin_credentials.txt
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
-      PI_CODING_AGENT_DIR: /data/pi-agent
-      PI_PROVIDER: ${PI_PROVIDER:-openrouter}
-      PI_MODEL: ${PI_MODEL:-z-ai/glm-5.3-flash}
-      PI_OPENROUTER_API_KEY: ${PI_OPENROUTER_API_KEY:-}
-      PI_OPENROUTER_BASE_URL: ${PI_OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
-      PI_REMNUX_CONTAINER: ${PI_REMNUX_CONTAINER:-remnux-pi}
-      PI_REMNUX_TIMEOUT: ${PI_REMNUX_TIMEOUT:-600}
     volumes:
       - ./data:/data
       - ./reports:/app/reports
@@ -41,10 +34,6 @@ services:
       PI_CODING_AGENT_DIR: /data/pi-agent
       PI_CODING_AGENT_SESSION_DIR: /data/pi-sessions
       PI_REPORT_TOOL: /app/pi-report-tool/index.ts
-      PI_PROVIDER: ${PI_PROVIDER:-openrouter}
-      PI_MODEL: ${PI_MODEL:-z-ai/glm-5.3-flash}
-      PI_OPENROUTER_API_KEY: ${PI_OPENROUTER_API_KEY:-}
-      PI_OPENROUTER_BASE_URL: ${PI_OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
       PI_REMNUX_CONTAINER: ${PI_REMNUX_CONTAINER:-remnux-pi}
       PI_REMNUX_TIMEOUT: ${PI_REMNUX_TIMEOUT:-600}
     volumes:

@@ -10,7 +10,7 @@ from api.database import main    as sqlite
 from api.database import queries as sqlite_queries
 
 from api.endpoints import login_required, row_to_file_dict
-from src.model_settings import resolve_queue_model
+from src.model_settings import queue_analysis, resolve_inference
 
 
 ENDPOINT   = "/api"
@@ -63,7 +63,7 @@ def analyze_file( sha256 : str ):
     data  = request.get_json( silent = True ) or {}
 
     try:
-        model_id = resolve_queue_model( data.get( "model_id" ) )
+        endpoint, model = resolve_inference( data.get( "model_id" ) )
 
     except ValueError as e:
         return jsonify( { "status" : "error", "error" : str( e ) } ), 400
@@ -93,21 +93,16 @@ def analyze_file( sha256 : str ):
             "error"  : "File has already been analyzed. Use force=true to reanalyze.",
         }), 409
 
-    job = sqlite_queries.create_analysis_job_insert_tuple( file_id, model = model_id )
-
     try:
-        ok = sqlite.insert_data(
-            sqlite_queries.AnalysisJobs.insert_analysis_job,
-            job,
-        )
-
-        if not ok:
-            return jsonify( { "status" : "error" } ), 500
+        job_id = queue_analysis( endpoint[ "id" ], file_id, model[ "model_id" ] )
 
         sqlite.update_data(
             sqlite_queries.Files.start_file_analysis_by_id,
             ( "queued", "", 0, 0, file_id ),
         )
+
+    except ValueError as error:
+        return jsonify({ "status" : "error", "error" : str( error ) }), 409
 
     except sqlite3.Error as e:
         print( f"[ANALYZE][!] Queue failed for {sha256}. Error: ", e )
@@ -115,8 +110,8 @@ def analyze_file( sha256 : str ):
 
     return jsonify({
         "status" : "queued",
-        "job_id" : job[ 0 ],
-        "model"  : model_id,
+        "job_id" : job_id,
+        "model"  : model[ "model_id" ],
         "file"   : row_to_file_dict( file_row ),
     }), 202
 

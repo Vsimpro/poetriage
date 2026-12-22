@@ -1,4 +1,4 @@
-import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { defineTool, type AgentEndEvent, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -123,6 +123,7 @@ const submitStructuredReport = defineTool({
 
     await writeJsonAtomic(historyPath, payload);
     await writeJsonAtomic(latestPath, payload);
+    reportSubmitted = true;
 
     return {
       content: [{ type: "text", text: `Saved structured report to ${latestPath}` }],
@@ -132,6 +133,54 @@ const submitStructuredReport = defineTool({
   },
 });
 
+// A turn can end (output-token cap, or the model simply stopping) before
+// submit_structured_report is called. agent_end fires while the session is
+// still live, so a follow-up user message can force submission without
+// restarting the analysis. Bounded to avoid loops.
+let reportSubmitted = false;
+let finalizeNudges = 0;
+const MAX_FINALIZE_NUDGES = 2;
+
+const FINALIZE_NUDGE = [
+  "You ended your turn without calling submit_structured_report.",
+  "Do not restart or repeat the analysis.",
+  "Call submit_structured_report now as your final action, with the complete Markdown report in artifact.content and the required structured_data fields (filename, canary, risk_score).",
+  "Keep every required section but make the prose tight; never write the report as a chat response.",
+].join(" ");
+
+type RunMessage = AgentEndEvent["messages"][number];
+
+function lastAssistantMessage(messages: AgentEndEvent["messages"]): RunMessage | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "assistant") return messages[i];
+  }
+  return undefined;
+}
+
 export default function (pi: ExtensionAPI) {
   pi.registerTool(submitStructuredReport);
+
+  pi.on("agent_end", (event: AgentEndEvent) => {
+    if (reportSubmitted || finalizeNudges >= MAX_FINALIZE_NUDGES) return;
+
+    const last = lastAssistantMessage(event.messages ?? []);
+    if (!last) return;
+
+    // Provider failures and aborts cannot be fixed by asking the model again.
+    if (last.stopReason === "error" || last.stopReason === "aborted") return;
+
+    let hasBody = false;
+    for (const block of last.content ?? []) {
+      if (block.type === "text" || block.type === "thinking") {
+        if ((block.text ?? block.thinking ?? "").length > 0) {
+          hasBody = true;
+          break;
+        }
+      }
+    }
+    if ((last.usage?.output ?? 0) === 0 && !hasBody) return;
+
+    finalizeNudges++;
+    pi.sendUserMessage(FINALIZE_NUDGE, { deliverAs: "followUp" });
+  });
 }

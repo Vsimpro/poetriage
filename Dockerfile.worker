@@ -20,7 +20,7 @@ COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 
 RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
-    && npm install -g @earendil-works/pi-coding-agent@0.84.3 @remnux/mcp-server@0.1.70
+    && npm install -g @earendil-works/pi-coding-agent@0.85.1 @remnux/mcp-server@0.1.70
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt

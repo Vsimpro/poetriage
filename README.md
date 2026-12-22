@@ -1,13 +1,13 @@
-# Poetriage
+# Poetriage v0.2
 
-Poetriage aims to be a highly configurable, on-prem enabled LLM orchestrated **Malware Analysis** tool, packaged with a nice UI for automated workflows. 
+Poetriage is a configurable, LLM-driven **malware analysis** tool with a web UI. You can run it on your own infrastructure.
 
 ![](./images/poetriage.png)
 
 
 > [!IMPORTANT]
 > This product is still in early development.
-> The happy userflows have been tested to work, but bugs may arise. 
+> The main workflows have been tested, but bugs may arise.
 > API changes may and will happen.
 
 If you would be so kind to report them as they pop up, I would be more than happy to fix them!
@@ -30,68 +30,70 @@ During testing, cost and time per analysis was between 2 - 10 cents USD, and 5 -
 
 ## Installation
 
-Plug in your keys & endpoints into .env. **After the first load, the database is the source of truth, and .env changes will not override the database** as long as it exists.
+Configure inference in the admin panel after logging in. `.env` is optional, see `.env.md` for deployment settings.
 
-Deploying with docker:
+> [!IMPORTANT]
+> Poetriage stores inference credentials in plaintext in the local SQLite database. Protect the `data/` directory and its backups. Use HTTPS when connecting to remote inference providers.
+
+**Upgrading from AppSettings?** Let queued and running analyses finish, stop the API and worker, then back up `data/database.db` and `data/pi-agent/`. Run the following once against the old SQLite database. This resets inference settings and models only. Users, samples, reports and job history are kept.
+
+```sql
+BEGIN IMMEDIATE;
+DROP TABLE AllowedModels;
+DROP TABLE AppSettings;
+COMMIT;
+```
+
+Restart both services and configure inference again. Remove old inference keys from `.env`.
+
+### Docker Compose
+
+Run this from the repository root:
 ```sh
-cp .env.md .env
-# Edit PI_OPENROUTER_API_KEY and PI_MODEL in .env.
 docker compose up --build
 ```
 
-Deploying locally:
+The worker includes Pi and the REMnux MCP server. It uses the Docker socket to recreate the REMnux container before each analysis. Reserve `remnux-pi` for Poetriage or set `PI_REMNUX_CONTAINER` to a dedicated name. The worker removes any existing container with that name.
+
+### Local installation
+
+Install Python 3, Node.js 22 and Docker. Run the API and worker as the same user, with access to Docker. From the repository root:
+
 ```sh
-# Install the tool tool
-cd pi-report-tool
-npm install --omit=dev
+# Install Pi, the REMnux MCP server and the report tool
+npm install -g @earendil-works/pi-coding-agent@0.85.1 @remnux/mcp-server@0.1.70
+npm --prefix pi-report-tool install --omit=dev
 
 # Install dependencies for Python
-python3 -m pip install -r requirements.txt #--break-system-packages if needed
+python3 -m pip install -r requirements.txt
 
-# Running API
+# Build the frontend
+npm --prefix api/frontend install
+npm --prefix api/frontend run build
+
+# Start the API
 python3 -m api.app
 
-# Running worker
+# In a second terminal, start the worker
 python3 analysis_worker.py
 ```
 
-You will also need to run & install the docker container for Remnux, and install its MCP.
-
-Container:
-```
-remnux/remnux-distro@sha256:5198184099fb433631998f6a42799a823d9af60cebfcb84895f5c151f91956bc
-```
-Name it remnux-pi.
-
-MCP:
-```
-npm install -g @remnux/mcp-server@0.1.70
-```
-
 > [!CAUTION]
-> If you run the worker locally, it runs the agent on your machine without a sandbox.
-> Prefer mostly Docker, if you can.
-> Be especially careful with old, small models, as they may do unexpected actions on the host they're running on. Frontier models seem generally safe to use like this. 
+> The local worker runs the agent directly on your machine without a sandbox. The Docker worker also has access to the host's Docker socket. Use a dedicated analysis host.
 
-The agentic workflows are built around the use of [Pi-agent](https://github.com/earendil-works/pi). Already have Pi configured? You can import your wanted config files to the project. Copy the config files you want to keep
-(`models.json`, `settings.json`, `mcp.json`, `auth.json`) into
-`data/pi-agent/`.
+## Customizing Pi
 
-Don't have Pi yet? If you run Poetriage inside docker, one will be assigned to you. If you need to run it locally, install Pi, it should be launchable with `pi` for this stack to work.
-
-## Modifying pi-config to your liking.
-
-After the first run, Pi runtime/config files are generated under `./data/pi-agent` and sessions under `./data/pi-sessions`. You can tune them to your liking after first load.
+You can tune `settings.json` and add MCP servers to `mcp.json` under `./data/pi-agent/`. Poetriage manages the REMnux container and timeout, reserves the `poetriage` provider and rewrites `models.json` before each analysis.
 
 ## Usage
 
-On first run, the admin credentials are automatically created for you. You will find them from `./data/admin_credentials.txt`.
-
-After you've acquired the credentials, you can open the application at `http://localhost:5000`
+On first run, Poetriage creates admin credentials in `./data/admin_credentials.txt`. Use them to sign in at `http://localhost:5000`.
 
 ![](./images/login.png)
 
-After logging in as admin, you can already drag and drop a sample into the box seen below. You can also browse the files on your machine by clicking "upload sample"
+Head over to the admin panel and save your OpenAI-compatible base URL and optional API key. Add a model from discovery. The first one becomes the default. Each saved URL remembers its own key and model choices. Wait for the queue to finish before switching endpoints.
+
+On the dashboard, use the gear next to **Upload sample** to change the model, or keep the default. Drag a file into the box or browse for one, then click **Upload sample**. Poetriage queues the analysis immediately. The worker processes one sample at a time.
 
 ![](./images/dashboard.png)
 
@@ -110,9 +112,9 @@ Core concept is simple: we use a REMnux container and its MCP to enable Agents t
 For the harness, instead of coding our own, Pi-agent is used. This enables good customization & maintainability in future, while keeping the agentic part somewhat light weight. This enables us to explore fine tuning the harness for this exact task, further reducing costs and bettering the analysis quality.
 
 
-## Test results
+## Historical test results
 
-The setup has been tested across multiple samples to ensure the whole chain works. As we're still in beta-ish, bugs may arise.
+These estimates come from earlier end-to-end runs, not a v0.2 benchmark.
 
 During testing, deepseek v4 flash, GLM 5.3 flash and Ornith 1.5-9B were used. With the former two models, prices per file averaged from 2 cnt USD to 10 cnt USD, depending on size. The average analysis time seems to be roughly five to ten minutes, giving the model "an hourly wage" of ~20-36 cnt/hour, making it an appealing companion in Incident Response tasks.
 
